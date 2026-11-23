@@ -7,12 +7,14 @@ namespace Chatify;
 use Chatify\Console\BuildCommand;
 use Chatify\Console\InstallCommand;
 use Chatify\Console\PublishCommand;
+use Chatify\Contracts\HostResolver;
 use Chatify\Contracts\RecipientResolver;
 use Chatify\Models\Conversation;
 use Chatify\Models\Message;
 use Chatify\Policies\ConversationPolicy;
 use Chatify\Policies\MessagePolicy;
 use Chatify\Services\DefaultRecipientResolver;
+use Chatify\Services\DnsHostResolver;
 use Chatify\Support\ChatifyModels;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Database\Eloquent\Model;
@@ -29,6 +31,8 @@ class ChatifyServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/config/chatify.php', 'chatify');
 
         $this->app->bind(RecipientResolver::class, DefaultRecipientResolver::class);
+
+        $this->app->bind(HostResolver::class, DnsHostResolver::class);
 
         $this->app->bind('ChatifyMessenger', fn () => new ChatifyMessenger);
     }

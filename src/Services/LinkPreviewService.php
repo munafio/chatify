@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Chatify\Services;
 
+use Chatify\Contracts\HostResolver;
 use DOMDocument;
 use DOMXPath;
 use Illuminate\Support\Facades\Http;
@@ -14,16 +15,62 @@ final class LinkPreviewService
 
     private const MAX_BYTES = 524288;
 
+    private const MAX_REDIRECTS = 3;
+
+    public function __construct(
+        private readonly HostResolver $hostResolver,
+    ) {}
+
+    /**
+     * Whether the server may fetch this URL: http(s) only, and every address the
+     * host resolves to must be a public (global) address.
+     */
+    public function isAllowedUrl(string $url): bool
+    {
+        return $this->publicAddress($url) !== null;
+    }
+
     public function fetch(string $url): array
     {
-        $response = Http::timeout(self::TIMEOUT_SECONDS)
-            ->withHeaders([
-                'User-Agent' => 'Chatify Link Preview',
-                'Accept' => 'text/html,application/xhtml+xml',
-            ])
-            ->get($url);
+        $currentUrl = $url;
 
-        if (! $response->successful()) {
+        // Redirects are followed by hand, so every hop goes through the same check.
+        for ($hop = 0; $hop <= self::MAX_REDIRECTS; $hop++) {
+            $address = $this->publicAddress($currentUrl);
+
+            if ($address === null) {
+                return $this->emptyPreview($url);
+            }
+
+            $options = ['allow_redirects' => false];
+
+            if (defined('CURLOPT_RESOLVE')) {
+                // Connect to the address that was checked, not to a second DNS answer.
+                $options['curl'] = [CURLOPT_RESOLVE => [$address]];
+            }
+
+            $response = Http::timeout(self::TIMEOUT_SECONDS)
+                ->withHeaders([
+                    'User-Agent' => 'Chatify Link Preview',
+                    'Accept' => 'text/html,application/xhtml+xml',
+                ])
+                ->withOptions($options)
+                ->get($currentUrl);
+
+            if (! $response->redirect()) {
+                break;
+            }
+
+            $location = $response->header('Location');
+
+            if ($location === '') {
+                return $this->emptyPreview($url);
+            }
+
+            $currentUrl = $this->resolveUrl($currentUrl, $location);
+        }
+
+        if ($response->redirect() || ! $response->successful()) {
             return $this->emptyPreview($url);
         }
 
@@ -34,6 +81,56 @@ final class LinkPreviewService
         }
 
         return $this->parseHtml($url, $html);
+    }
+
+    /**
+     * The CURLOPT_RESOLVE entry ("host:port:address") to connect to, or null when the
+     * URL is not http(s) or its host is, or resolves to, a non-public address
+     * (loopback, private, link-local, reserved...).
+     */
+    private function publicAddress(string $url): ?string
+    {
+        $parts = parse_url($url);
+
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+
+        $scheme = strtolower($parts['scheme']);
+
+        if (! in_array($scheme, ['http', 'https'], true)) {
+            return null;
+        }
+
+        // parse_url keeps the brackets of an IPv6 literal: "[::1]".
+        $host = trim($parts['host'], '[]');
+
+        if ($host === '') {
+            return null;
+        }
+
+        $addresses = filter_var($host, FILTER_VALIDATE_IP) !== false
+            ? [$host]
+            : $this->hostResolver->resolve($host);
+
+        if ($addresses === []) {
+            return null;
+        }
+
+        foreach ($addresses as $address) {
+            if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE) === false) {
+                return null;
+            }
+        }
+
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+        $address = $addresses[0];
+
+        if (str_contains($address, ':')) {
+            $address = '['.$address.']';
+        }
+
+        return $parts['host'].':'.$port.':'.$address;
     }
 
     private function parseHtml(string $url, string $html): array
