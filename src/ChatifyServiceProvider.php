@@ -7,12 +7,14 @@ namespace Chatify;
 use Chatify\Console\BuildCommand;
 use Chatify\Console\InstallCommand;
 use Chatify\Console\PublishCommand;
+use Chatify\Contracts\ConnectionPinning;
 use Chatify\Contracts\HostResolver;
 use Chatify\Contracts\RecipientResolver;
 use Chatify\Models\Conversation;
 use Chatify\Models\Message;
 use Chatify\Policies\ConversationPolicy;
 use Chatify\Policies\MessagePolicy;
+use Chatify\Services\CurlConnectionPinning;
 use Chatify\Services\DefaultRecipientResolver;
 use Chatify\Services\DnsHostResolver;
 use Chatify\Support\ChatifyModels;
@@ -33,6 +35,8 @@ class ChatifyServiceProvider extends ServiceProvider
         $this->app->bind(RecipientResolver::class, DefaultRecipientResolver::class);
 
         $this->app->bind(HostResolver::class, DnsHostResolver::class);
+
+        $this->app->bind(ConnectionPinning::class, CurlConnectionPinning::class);
 
         $this->app->bind('ChatifyMessenger', fn () => new ChatifyMessenger);
     }

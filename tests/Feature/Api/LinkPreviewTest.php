@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Chatify\Tests\Feature\Api;
 
+use Chatify\Contracts\ConnectionPinning;
 use Chatify\Contracts\HostResolver;
 use Chatify\Tests\TestCase;
 use Illuminate\Support\Facades\Http;
@@ -157,10 +158,211 @@ class LinkPreviewTest extends TestCase
         Http::assertSentCount(2);
     }
 
+    public function test_link_preview_connects_to_the_checked_address(): void
+    {
+        if (! defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('ext-curl is not loaded');
+        }
+
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        $sentOptions = null;
+
+        Http::fake(function ($request, array $options) use (&$sentOptions) {
+            $sentOptions = $options;
+
+            return Http::response('<title>Pinned</title>', 200, ['Content-Type' => 'text/html']);
+        });
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', 'Pinned');
+
+        // The transport is told to connect to the address that passed the check.
+        $this->assertSame(['example.com:443:93.184.215.14'], $sentOptions['curl'][CURLOPT_RESOLVE] ?? null);
+    }
+
+    public function test_link_preview_sends_nothing_when_the_connection_cannot_be_pinned(): void
+    {
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        $this->withoutConnectionPinning();
+        Http::fake();
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.url', 'https://example.com/page')
+            ->assertJsonPath('data.title', null)
+            ->assertJsonPath('data.image', null);
+
+        Http::assertNothingSent();
+    }
+
+    public function test_link_preview_sends_nothing_through_a_configured_proxy(): void
+    {
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        Http::globalOptions(['proxy' => 'http://proxy.example.net:3128']);
+        Http::fake();
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', null);
+
+        Http::assertNothingSent();
+    }
+
+    public function test_link_preview_sends_nothing_through_a_proxy_from_the_environment(): void
+    {
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        Http::fake();
+        putenv('https_proxy=http://proxy.example.net:3128');
+
+        try {
+            $user = $this->createUser();
+
+            $this->actingAs($user, 'sanctum')
+                ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+                ->assertOk()
+                ->assertJsonPath('data.title', null);
+        } finally {
+            putenv('https_proxy');
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_link_preview_checks_and_pins_every_redirect_hop(): void
+    {
+        if (! defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('ext-curl is not loaded');
+        }
+
+        $this->fakeDns([
+            'example.com' => ['93.184.215.14'],
+            'www.example.org' => ['93.184.215.15'],
+        ]);
+        $resolveEntries = [];
+
+        Http::fake(function ($request, array $options) use (&$resolveEntries) {
+            $resolveEntries[] = $options['curl'][CURLOPT_RESOLVE] ?? null;
+
+            return str_starts_with($request->url(), 'https://example.com/')
+                ? Http::response('', 302, ['Location' => 'https://www.example.org/page'])
+                : Http::response('<title>Moved</title>', 200, ['Content-Type' => 'text/html']);
+        });
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', 'Moved');
+
+        $this->assertSame([
+            ['example.com:443:93.184.215.14'],
+            ['www.example.org:443:93.184.215.15'],
+        ], $resolveEntries);
+    }
+
+    public function test_link_preview_keeps_the_path_on_a_query_only_redirect(): void
+    {
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+
+        Http::fake([
+            'https://example.com/articles/page' => Http::response('', 302, ['Location' => '?page=2']),
+            'https://example.com/articles/page?page=2' => Http::response(
+                '<title>Page two</title>',
+                200,
+                ['Content-Type' => 'text/html']
+            ),
+        ]);
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/articles/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', 'Page two');
+
+        Http::assertSent(fn ($request) => $request->url() === 'https://example.com/articles/page?page=2');
+    }
+
+    public function test_link_preview_resolves_a_relative_image_against_the_final_page(): void
+    {
+        $this->fakeDns([
+            'example.com' => ['93.184.215.14'],
+            'www.example.org' => ['93.184.215.15'],
+        ]);
+
+        Http::fake([
+            'https://example.com/*' => Http::response('', 301, ['Location' => 'https://www.example.org/blog/post']),
+            'https://www.example.org/*' => Http::response(
+                '<meta property="og:image" content="../img/cover.png" />',
+                200,
+                ['Content-Type' => 'text/html']
+            ),
+        ]);
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.url', 'https://example.com/page')
+            ->assertJsonPath('data.image', 'https://www.example.org/img/cover.png');
+    }
+
+    public function test_link_preview_allows_public_ip_literals_without_dns_pinning(): void
+    {
+        // An address literal needs no DNS answer, so there is nothing to pin: it works
+        // without CURLOPT_RESOLVE (an IPv6 literal there needs libcurl 8.13+).
+        $this->withoutConnectionPinning();
+        $sentOptions = [];
+
+        Http::fake(function ($request, array $options) use (&$sentOptions) {
+            $sentOptions[$request->url()] = $options;
+
+            return Http::response('<title>Literal</title>', 200, ['Content-Type' => 'text/html']);
+        });
+
+        $user = $this->createUser();
+
+        foreach (['http://[2606:4700:4700::1111]/', 'http://93.184.215.14/'] as $url) {
+            $this->actingAs($user, 'sanctum')
+                ->getJson('/api/chatify/v1/link-preview?url='.urlencode($url))
+                ->assertOk()
+                ->assertJsonPath('data.title', 'Literal');
+        }
+
+        $this->assertCount(2, $sentOptions);
+
+        foreach ($sentOptions as $options) {
+            $this->assertArrayNotHasKey('curl', $options);
+        }
+    }
+
     public function test_link_preview_requires_authentication(): void
     {
         $this->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
             ->assertUnauthorized();
+    }
+
+    private function withoutConnectionPinning(): void
+    {
+        $this->app->instance(ConnectionPinning::class, new class implements ConnectionPinning
+        {
+            public function isAvailable(): bool
+            {
+                return false;
+            }
+        });
     }
 
     /**
