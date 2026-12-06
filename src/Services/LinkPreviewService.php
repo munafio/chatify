@@ -162,7 +162,9 @@ final class LinkPreviewService
             return $request;
         }
 
-        if (! $this->connectionPinning->isAvailable()) {
+        // Asked with the options this request will be sent with (global options from
+        // the host app included): they decide which transport sends it.
+        if (! $this->connectionPinning->canPin($request->getOptions())) {
             return null;
         }
 

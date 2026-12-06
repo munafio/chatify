@@ -7,8 +7,11 @@ namespace Chatify\Contracts;
 interface ConnectionPinning
 {
     /**
-     * Whether the HTTP client can be made to connect to an address we choose
-     * (CURLOPT_RESOLVE) instead of resolving the host name again itself.
+     * Whether a request sent with these (Guzzle) options will connect to an address
+     * we choose (CURLOPT_RESOLVE) instead of resolving the host name again itself:
+     * true only when the transport that will actually send it honours the pin.
+     *
+     * @param  array<string, mixed>  $requestOptions
      */
-    public function isAvailable(): bool;
+    public function canPin(array $requestOptions): bool;
 }

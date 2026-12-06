@@ -7,6 +7,8 @@ namespace Chatify\Tests\Feature\Api;
 use Chatify\Contracts\ConnectionPinning;
 use Chatify\Contracts\HostResolver;
 use Chatify\Tests\TestCase;
+use GuzzleHttp\Promise\FulfilledPromise;
+use GuzzleHttp\Psr7\Response as Psr7Response;
 use Illuminate\Support\Facades\Http;
 
 class LinkPreviewTest extends TestCase
@@ -238,6 +240,48 @@ class LinkPreviewTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_link_preview_sends_nothing_when_the_stream_handler_is_selected(): void
+    {
+        // ext-curl is installed here, but with 'stream' set Guzzle hands the request to
+        // its PHP stream handler, which ignores CURLOPT_RESOLVE.
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        Http::globalOptions(['stream' => true]);
+        Http::fake();
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.url', 'https://example.com/page')
+            ->assertJsonPath('data.title', null);
+
+        Http::assertNothingSent();
+    }
+
+    public function test_link_preview_sends_nothing_through_a_custom_handler(): void
+    {
+        // A handler set by the host app replaces Guzzle's own choice; whether it honours
+        // CURLOPT_RESOLVE is unknown, so nothing may be sent through it.
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        $handlerCalls = 0;
+
+        Http::globalOptions(['handler' => function () use (&$handlerCalls) {
+            $handlerCalls++;
+
+            return new FulfilledPromise(new Psr7Response(200, ['Content-Type' => 'text/html'], '<title>Unpinned</title>'));
+        }]);
+
+        $user = $this->createUser();
+
+        $this->actingAs($user, 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', null);
+
+        $this->assertSame(0, $handlerCalls);
+    }
+
     public function test_link_preview_checks_and_pins_every_redirect_hop(): void
     {
         if (! defined('CURLOPT_RESOLVE')) {
@@ -358,7 +402,7 @@ class LinkPreviewTest extends TestCase
     {
         $this->app->instance(ConnectionPinning::class, new class implements ConnectionPinning
         {
-            public function isAvailable(): bool
+            public function canPin(array $requestOptions): bool
             {
                 return false;
             }
