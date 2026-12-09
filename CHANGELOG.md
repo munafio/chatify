@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## v2.0.1 (2026-12-09)
+
+- Fixed server-side request forgery (SSRF) in link previews. Chatify checks the destination before each request, including redirects, and pins hostname requests to a validated public IP address.
+- Hostname previews require a supported cURL transport. Chatify returns an empty preview when it cannot safely fetch the page. Applications configured to use an outbound proxy also receive empty previews.
+- Reported by Ief (@iefken), who contributed the initial fix and regression tests.
+
 ## v2.0.0 (2026-11-01)
 
 Stable release of Chatify v2.
