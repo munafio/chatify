@@ -7,6 +7,9 @@ namespace Chatify\Tests\Feature\Api;
 use Chatify\Contracts\ConnectionPinning;
 use Chatify\Contracts\HostResolver;
 use Chatify\Tests\TestCase;
+use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\Handler\CurlMultiHandler;
+use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Promise\FulfilledPromise;
 use GuzzleHttp\Psr7\Response as Psr7Response;
 use Illuminate\Support\Facades\Http;
@@ -184,6 +187,30 @@ class LinkPreviewTest extends TestCase
 
         // The transport is told to connect to the address that passed the check.
         $this->assertSame(['example.com:443:93.184.215.14'], $sentOptions['curl'][CURLOPT_RESOLVE] ?? null);
+        // Http::fake stops before the transport. Inspect the handler the real request would use.
+        $transport = (new \ReflectionProperty(HandlerStack::class, 'handler'))->getValue($sentOptions['handler']);
+        $this->assertInstanceOf(function_exists('curl_exec') ? CurlHandler::class : CurlMultiHandler::class, $transport);
+    }
+
+    public function test_link_preview_returns_empty_when_the_pinned_transport_rejects_tls_options(): void
+    {
+        if (! defined('CURLOPT_RESOLVE')) {
+            $this->markTestSkipped('ext-curl is not loaded');
+        }
+
+        $this->fakeDns(['example.com' => ['93.184.215.14']]);
+        $attempts = 0;
+        Http::fake(function () use (&$attempts) {
+            $attempts++;
+            throw new \InvalidArgumentException('TLS version unsupported by cURL');
+        });
+
+        $this->actingAs($this->createUser(), 'sanctum')
+            ->getJson('/api/chatify/v1/link-preview?url='.urlencode('https://example.com/page'))
+            ->assertOk()
+            ->assertJsonPath('data.title', null);
+
+        $this->assertSame(1, $attempts);
     }
 
     public function test_link_preview_sends_nothing_when_the_connection_cannot_be_pinned(): void
@@ -402,9 +429,9 @@ class LinkPreviewTest extends TestCase
     {
         $this->app->instance(ConnectionPinning::class, new class implements ConnectionPinning
         {
-            public function canPin(array $requestOptions): bool
+            public function handlerFor(array $requestOptions): ?callable
             {
-                return false;
+                return null;
             }
         });
     }

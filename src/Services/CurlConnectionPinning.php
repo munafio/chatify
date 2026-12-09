@@ -5,46 +5,29 @@ declare(strict_types=1);
 namespace Chatify\Services;
 
 use Chatify\Contracts\ConnectionPinning;
+use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\Handler\CurlMultiHandler;
 
 final class CurlConnectionPinning implements ConnectionPinning
 {
     /**
-     * Mirrors how Guzzle picks its transport (GuzzleHttp\Utils::chooseHandler()):
-     * only its curl handlers apply the 'curl' request option. The PHP stream handler
-     * ignores it, and Guzzle uses that handler when ext-curl is missing or too old,
-     * or - with ext-curl installed - for any request with the 'stream' option set.
-     *
      * @param  array<string, mixed>  $requestOptions
      */
-    public function canPin(array $requestOptions): bool
+    public function handlerFor(array $requestOptions): ?callable
     {
-        // A handler from the host app replaces Guzzle's choice; we cannot tell
-        // whether it honours CURLOPT_RESOLVE.
-        if (isset($requestOptions['handler'])) {
-            return false;
+        if (isset($requestOptions['handler']) || ! empty($requestOptions['stream']) || ! defined('CURLOPT_RESOLVE')) {
+            return null;
         }
 
-        // Guzzle's Proxy::wrapStreaming() sends these through the stream handler.
-        if (! empty($requestOptions['stream'])) {
-            return false;
+        // CURLOPT_RESOLVE requires libcurl 7.21.3 at runtime.
+        if (! function_exists('curl_version') || (curl_version()['version_number'] ?? 0) < 0x071503) {
+            return null;
         }
 
-        return $this->curlHandlerAvailable();
-    }
-
-    private function curlHandlerAvailable(): bool
-    {
-        if (! defined('CURLOPT_RESOLVE') || ! defined('CURLOPT_CUSTOMREQUEST') || ! function_exists('curl_version')) {
-            return false;
+        if (function_exists('curl_exec')) {
+            return new CurlHandler;
         }
 
-        $version = curl_version();
-
-        // Same minimum libcurl version Guzzle requires before it uses curl at all.
-        if (! is_array($version) || version_compare((string) ($version['version'] ?? '0'), '7.21.2', '<')) {
-            return false;
-        }
-
-        return function_exists('curl_exec') || function_exists('curl_multi_exec');
+        return function_exists('curl_multi_exec') ? new CurlMultiHandler : null;
     }
 }

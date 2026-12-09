@@ -8,8 +8,10 @@ use Chatify\Contracts\ConnectionPinning;
 use Chatify\Contracts\HostResolver;
 use DOMDocument;
 use DOMXPath;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
+use InvalidArgumentException;
 
 final class LinkPreviewService
 {
@@ -66,7 +68,12 @@ final class LinkPreviewService
                 return $this->emptyPreview($url);
             }
 
-            $response = $request->get($currentUrl);
+            try {
+                $response = $request->get($currentUrl);
+            } catch (ConnectionException|InvalidArgumentException) {
+                // An unavailable connection or unsupported TLS option ends this preview.
+                return $this->emptyPreview($url);
+            }
 
             if (! $response->redirect()) {
                 break;
@@ -162,9 +169,9 @@ final class LinkPreviewService
             return $request;
         }
 
-        // Asked with the options this request will be sent with (global options from
-        // the host app included): they decide which transport sends it.
-        if (! $this->connectionPinning->canPin($request->getOptions())) {
+        $handler = $this->connectionPinning->handlerFor($request->getOptions());
+
+        if ($handler === null) {
             return null;
         }
 
@@ -174,8 +181,8 @@ final class LinkPreviewService
             $address = '['.$address.']';
         }
 
-        // Connect to the address that was checked, not to a second DNS answer.
-        return $request->withOptions([
+        // Keep Laravel's middleware stack, with a terminal handler that enforces the pin.
+        return $request->setHandler($handler)->withOptions([
             'curl' => [CURLOPT_RESOLVE => [$target['host'].':'.$target['port'].':'.$address]],
         ]);
     }
